@@ -12,10 +12,27 @@ HB, DB = maybe('enemy_handbook_table'), maybe('enemy_database')
 MED = load('medal_table')['medalList'] if os.path.exists(os.path.join(SRC, 'medal_table.json')) else []
 info = A['basicInfo']
 ids = sys.argv[3:]
+def is_ss(v):
+    # 2025 起不少 SideStory 在表里 displayType 是 NONE（如 众生行记、墟、无忧梦呓…），只能靠 id 形态认
+    return v.get('displayType') == 'SIDESTORY' or bool(re.fullmatch(r'act\d+(side|sre)', v['id']) and v.get('hasStage'))
+
+def collab_names():
+    # PRTS 的「联动活动」分类；取不到就退回已知名单
+    known = {'落叶逐火', '泡影苍霆', '水晶箭行动', '泰拉饭', '无忧梦呓', '源石尘行动', '月行水上', '亘古长明', '好久不见', '吉兆呈祥'}
+    try:
+        import urllib.parse
+        q = urllib.parse.urlencode({'action': 'query', 'list': 'categorymembers', 'cmtitle': '分类:联动活动', 'cmlimit': 500, 'format': 'json'})
+        r = urllib.request.Request('https://prts.wiki/api.php?' + q, headers={'User-Agent': 'ArknightsPlanner/1.0'})
+        got = {re.sub(r'20\d\d$', '', x['title']) for x in json.load(urllib.request.urlopen(r, timeout=30))['query']['categorymembers']}
+        return known | got
+    except Exception as e:
+        print('collab fallback', e); return known
+COLLAB = collab_names()
+
 if ids == ['all']:
     # 全部 SideStory（不含复刻），按开始时间排
-    ids = [v['id'] for v in sorted((v for v in info.values() if v.get('displayType') == 'SIDESTORY' and '复刻' not in v['name'] and 'sre' not in v['id']
-                                                 and not re.search(r'autochess|sandbox|d1$', v['id'])), key=lambda v: v['startTime'])]
+    ids = [v['id'] for v in sorted((v for v in info.values() if is_ss(v) and '复刻' not in v['name'] and 'sre' not in v['id']
+                                                 and not re.search(r'autochess|sandbox', v['id'])), key=lambda v: v['startTime'])]
 if not ids:
     side = [v for v in info.values() if v.get('displayType') == 'SIDESTORY' and v.get('hasStage')]
     ids = [max(side, key=lambda v: v['startTime'])['id']]
@@ -28,7 +45,11 @@ def level_enemies(level_id):
         os.makedirs(os.path.dirname(path), exist_ok=True)
         try: open(path, 'wb').write(urllib.request.urlopen(LEVELS + level_id.lower() + '.json', timeout=60).read())
         except Exception as e: print('level miss', level_id, e); return []
-    return [r['id'] for r in json.load(open(path, encoding='utf8')).get('enemyDbRefs', []) if r.get('id')]
+    try: return [r['id'] for r in json.load(open(path, encoding='utf8')).get('enemyDbRefs', []) if r.get('id')]
+    except Exception:
+        # 文件半截/为空（上次下载中断）：删掉重取一次
+        os.remove(path)
+        return level_enemies(level_id) if not getattr(level_enemies, '_retry', False) and not setattr(level_enemies, '_retry', True) else []
 
 IMM = {'stunImmune': '眩晕', 'silenceImmune': '沉默', 'sleepImmune': '睡眠', 'frozenImmune': '冻结', 'levitateImmune': '浮空', 'disarmedCombatImmune': '缴械',
        'fearedImmune': '恐惧', 'palsyImmune': '麻痹', 'attractImmune': '吸引', 'teleportImmune': '传送', 'groundBoundImmune': '禁锢', 'isolateImmune': '孤立'}
@@ -59,7 +80,7 @@ def clean(t):
 # 关卡文件先并发取下来（SideStory 全量有 700 多个，逐个取太慢）
 def _prefetch():
     from concurrent.futures import ThreadPoolExecutor
-    zs = {z for z, a in A['zoneToActivity'].items() if a in {v['id'] for v in info.values() if v.get('displayType') == 'SIDESTORY'}}
+    zs = {z for z, a in A['zoneToActivity'].items() if a in {v['id'] for v in info.values() if is_ss(v)}}
     lids = sorted({s['levelId'] for s in S['stages'].values() if s.get('zoneId') in zs and s.get('levelId')})
     with ThreadPoolExecutor(16) as ex: list(ex.map(level_enemies, lids))
 if HB and DB and len(ids) > 3: _prefetch()
@@ -71,7 +92,7 @@ for aid in ids:
     zones = []
     # 复刻活动不单独展示，但原版活动的关卡区域在表里常被改挂到复刻的 id 下：把同名复刻的区域一并算给原版
     def base_name(n): return n.replace('·复刻', '').replace(' 复刻', '').replace('复刻', '').strip()
-    owners = {aid} | {v['id'] for v in info.values() if v.get('displayType') == 'SIDESTORY' and v['id'] != aid and base_name(v['name']) == b['name'] and v['name'] != b['name']}
+    owners = {aid} | {v['id'] for v in info.values() if is_ss(v) and v['id'] != aid and base_name(v['name']) == b['name'] and v['name'] != b['name']}
     for zid, act in A['zoneToActivity'].items():
         if act not in owners: continue
         z = Z['zones'].get(zid, {})
@@ -102,6 +123,7 @@ for aid in ids:
         for s in chain: s.pop('idx', None)
         zones.append({'id': zid, 'idx': z.get('zoneIndex', 0), 'name': z.get('zoneNameSecond') or z.get('zoneNameFirst') or '', 'stages': chain})
     zones.sort(key=lambda z: z['idx'])
+    if not any(st for z in zones for st in z['stages']): continue  # 没有关卡的（尖灭测试作战、雪山降临等）不收
     toks = [{'id': k, 'name': I[k]['name']} for k in I if k.startswith(aid + '_token')]
     key = aid.replace('act', '').replace('side', '')
     mine = [m for m in MED if ('_%sside_' % key) in m['medalId'] and not m.get('isHidden')]
@@ -130,7 +152,7 @@ for aid in ids:
                             if ei: enemies[alt] = ei
     reruns = sorted(({'id': v['id'], 'name': v['name'], 'start': v['startTime'], 'end': v['endTime'], 'rewardEnd': v.get('rewardEndTime')}
                      for v in info.values() if v['id'] in owners and v['id'] != aid), key=lambda r: r['start'])
-    out[aid] = {'reruns': reruns, 'enemies': sorted(enemies.values(), key=lambda e: e['index']), 'medals': medals, 'id': aid, 'name': b['name'], 'type': {'SIDESTORY': 'SideStory', 'BRANCHLINE': '故事集', 'MINISTORY': '故事集'}.get(b.get('displayType'), b.get('displayType')),
+    out[aid] = {'reruns': reruns, 'enemies': sorted(enemies.values(), key=lambda e: e['index']), 'medals': medals, 'id': aid, 'name': b['name'], 'collab': b['name'] in COLLAB, 'type': 'SideStory' if is_ss(b) else {'SIDESTORY': 'SideStory', 'BRANCHLINE': '故事集', 'MINISTORY': '故事集'}.get(b.get('displayType'), b.get('displayType')),
                 'start': b['startTime'], 'end': b['endTime'], 'rewardEnd': b.get('rewardEndTime'), 'zones': zones, 'tokens': toks}
 os.makedirs(OUT, exist_ok=True)
 json.dump(out, open(os.path.join(OUT, 'events.json'), 'w', encoding='utf8'), ensure_ascii=False, separators=(',', ':'))
