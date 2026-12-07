@@ -1,17 +1,51 @@
 #!/usr/bin/env python3
 """关卡活动数据：从 activity_table / stage_table / zone_table / item_table 生成 events.json。
 用法：python3 build_events.py <原始表目录> <输出目录> [活动 id ...]（不给 id 就取最近开始的一个带关卡的 SideStory）"""
-import json, os, re, sys
+import json, os, re, sys, urllib.request
 
 SRC, OUT = sys.argv[1], sys.argv[2]
 def load(n): return json.load(open(os.path.join(SRC, n + '.json'), encoding='utf8'))
 A, S, Z, I = load('activity_table'), load('stage_table'), load('zone_table'), load('item_table')['items']
+def maybe(n):
+    return load(n) if os.path.exists(os.path.join(SRC, n + '.json')) else None
+HB, DB = maybe('enemy_handbook_table'), maybe('enemy_database')
 MED = load('medal_table')['medalList'] if os.path.exists(os.path.join(SRC, 'medal_table.json')) else []
 info = A['basicInfo']
 ids = sys.argv[3:]
 if not ids:
     side = [v for v in info.values() if v.get('displayType') == 'SIDESTORY' and v.get('hasStage')]
     ids = [max(side, key=lambda v: v['startTime'])['id']]
+
+LEVELS = 'https://raw.githubusercontent.com/Kengxxiao/ArknightsGameData/master/zh_CN/gamedata/levels/'
+def level_enemies(level_id):
+    # 关卡文件里的 enemyDbRefs：这一关出现的全部敌人 id
+    path = os.path.join(SRC, 'levels', level_id.lower() + '.json')
+    if not os.path.exists(path):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        try: open(path, 'wb').write(urllib.request.urlopen(LEVELS + level_id.lower() + '.json', timeout=60).read())
+        except Exception as e: print('level miss', level_id, e); return []
+    return [r['id'] for r in json.load(open(path, encoding='utf8')).get('enemyDbRefs', []) if r.get('id')]
+
+IMM = {'stunImmune': '眩晕', 'silenceImmune': '沉默', 'sleepImmune': '睡眠', 'frozenImmune': '冻结', 'levitateImmune': '浮空', 'disarmedCombatImmune': '缴械',
+       'fearedImmune': '恐惧', 'palsyImmune': '麻痹', 'attractImmune': '吸引', 'teleportImmune': '传送', 'groundBoundImmune': '禁锢', 'isolateImmune': '孤立'}
+DMG = {'PHYSIC': '物理', 'MAGIC': '法术', 'HEAL': '治疗', 'NO_DAMAGE': '无伤害'}
+def enemy_info(eid):
+    h = (HB or {}).get('enemyData', {}).get(eid)
+    d = next((x for x in (DB or {}).get('enemies', []) if x['Key'] == eid), None)
+    if not h or not d: return None
+    ed = d['Value'][0]['enemyData']
+    a = ed['attributes']
+    def v(k):
+        x = a.get(k) or {}
+        return x.get('m_value') if x.get('m_defined') else None
+    imm = [n for k, n in IMM.items() if v(k)]
+    abil = [re.sub(r'<[^>]*>', '', x['text']) for x in (h.get('abilityList') or [])]
+    return {'id': eid, 'name': h['name'], 'index': h['enemyIndex'], 'level': h['enemyLevel'], 'desc': (h.get('description') or '').replace('\r', '').strip(),
+            'dmg': [DMG.get(x, x) for x in (h.get('damageType') or [])], 'atkType': h.get('attackType') or '',
+            'motion': (ed.get('motion') or {}).get('m_value'), 'abilities': abil, 'imm': imm,
+            'hp': v('maxHp'), 'atk': v('atk'), 'def': v('def'), 'mr': v('magicResistance'), 'mov': v('moveSpeed'), 'bat': v('baseAttackTime'),
+            'hpr': v('hpRecoveryPerSec'), 'mass': v('massLevel'), 'taunt': v('tauntLevel'), 'epd': v('epDamageResistance'), 'epr': v('epResistance'),
+            'range': (ed.get('rangeRadius') or {}).get('m_value'), 'life': (ed.get('lifePointReduce') or {}).get('m_value')}
 
 OCC = {'ALWAYS': '固定', 'ALMOST': '必定', 'USUAL': '大概率', 'OFTEN': '概率', 'SOMETIMES': '小概率'}
 def clean(t):
@@ -55,9 +89,31 @@ for aid in ids:
     zones.sort(key=lambda z: z['idx'])
     toks = [{'id': k, 'name': I[k]['name']} for k in I if k.startswith(aid + '_token')]
     key = aid.replace('act', '').replace('side', '')
-    medals = [{'id': m['medalId'], 'name': m['medalName'], 'tier': m['rarity'], 'get': re.sub(r'[\[\]]', '', m.get('getMethod') or ''), 'desc': (m.get('description') or '').strip()}
-              for m in MED if ('_%sside_' % key) in m['medalId'] and 'D' not in str(m['rarity']) and not m.get('isHidden') and m.get('description')]
-    out[aid] = {'medals': medals, 'id': aid, 'name': b['name'], 'type': {'SIDESTORY': 'SideStory', 'BRANCHLINE': '故事集', 'MINISTORY': '故事集'}.get(b.get('displayType'), b.get('displayType')),
+    mine = [m for m in MED if ('_%sside_' % key) in m['medalId'] and not m.get('isHidden')]
+    base_of = {m['advancedMedal']: m for m in mine if m.get('advancedMedal')}  # 镀层版 -> 普通版
+    medals = []
+    for m in mine:
+        if m.get('advancedMedal'): continue  # 有镀层版的，只展示镀层版
+        pb = base_of.get(m['medalId'])
+        desc = (m.get('description') or (pb or {}).get('description') or '').strip()
+        if not desc: continue
+        get = re.sub(r'[\[\]]', '', m.get('getMethod') or (pb or {}).get('getMethod') or '')
+        medals.append({'id': m['medalId'], 'name': m['medalName'], 'tier': m['rarity'], 'get': get, 'desc': desc, 'plated': pb is not None})
+    enemies = {}
+    if HB and DB:
+        for z in zones:
+            for st in z['stages']:
+                lid = S['stages'][st['id']].get('levelId')
+                for eid in (level_enemies(lid) if lid else []):
+                    if eid not in enemies:
+                        info = enemy_info(eid)
+                        if info: enemies[eid] = info
+                    # 强化版（_2）常只出现在突袭关里，一并带上
+                    for alt in (eid + '_2', eid.rsplit('_2', 1)[0] if eid.endswith('_2') else None):
+                        if alt and alt not in enemies:
+                            info = enemy_info(alt)
+                            if info: enemies[alt] = info
+    out[aid] = {'enemies': sorted(enemies.values(), key=lambda e: e['index']), 'medals': medals, 'id': aid, 'name': b['name'], 'type': {'SIDESTORY': 'SideStory', 'BRANCHLINE': '故事集', 'MINISTORY': '故事集'}.get(b.get('displayType'), b.get('displayType')),
                 'start': b['startTime'], 'end': b['endTime'], 'rewardEnd': b.get('rewardEndTime'), 'zones': zones, 'tokens': toks}
 os.makedirs(OUT, exist_ok=True)
 json.dump(out, open(os.path.join(OUT, 'events.json'), 'w', encoding='utf8'), ensure_ascii=False, separators=(',', ':'))
