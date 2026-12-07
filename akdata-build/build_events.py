@@ -14,7 +14,7 @@ info = A['basicInfo']
 ids = sys.argv[3:]
 def is_ss(v):
     # 2025 起不少 SideStory 在表里 displayType 是 NONE（如 众生行记、墟、无忧梦呓…），只能靠 id 形态认
-    return v.get('displayType') == 'SIDESTORY' or bool(re.fullmatch(r'act\d+(side|sre)', v['id']) and v.get('hasStage'))
+    return v.get('displayType') in ('SIDESTORY', 'BRANCHLINE') or bool(re.fullmatch(r'act\d+(side|sre)', v['id']) and v.get('hasStage'))
 
 def collab_names():
     # PRTS 的「联动活动」分类；取不到就退回已知名单
