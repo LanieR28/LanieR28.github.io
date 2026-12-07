@@ -71,6 +71,48 @@ def fill(text, bb):
     return s.replace('\\n', '\n').replace('\r\n', '\n')
 
 def items(lst): return [{'id': x['id'], 'n': x['count']} for x in (lst or []) if x.get('type') in ('MATERIAL', 'CARD_EXP', 'GOLD', None) or True]
+KF = {'maxHp': 'hp', 'atk': 'atk', 'def': 'def', 'magicResistance': 'mr', 'cost': 'cost', 'blockCnt': 'blk', 'moveSpeed': 'mov', 'attackSpeed': 'as',
+      'baseAttackTime': 'bat', 'respawnTime': 'resp', 'hpRecoveryPerSec': 'hpr', 'spRecoveryPerSec': 'spr', 'maxDeployCount': 'dep', 'tauntLevel': 'taunt', 'massLevel': 'mass'}
+IMM = {'stunImmune': '眩晕', 'silenceImmune': '沉默', 'sleepImmune': '沉睡', 'frozenImmune': '冻结', 'levitateImmune': '浮空', 'disarmedCombatImmune': '战斗解除',
+       'fearedImmune': '恐惧', 'palsyImmune': '麻痹', 'attractImmune': '诱导', 'teleportImmune': '传送', 'groundBoundImmune': '禁锢', 'isolateImmune': '孤立'}
+def token_info(tid):
+    t = C[tid]
+    phases = []
+    for p in t['phases']:
+        kfs = []
+        for k in p['attributesKeyFrames']:
+            dd = k['data']
+            o = {'lv': k['level']}
+            for src, dst in KF.items():
+                if src in dd: o[dst] = dd[src]
+            imm = [IMM[x] for x in IMM if dd.get(x)]
+            if imm: o['imm'] = imm
+            kfs.append(o)
+        phases.append({'range': p.get('rangeId'), 'maxLevel': p['maxLevel'], 'kf': kfs,
+                       'max': {k: p['attributesKeyFrames'][-1]['data'][k] for k in ('maxHp', 'atk', 'def', 'magicResistance')}})
+    tr = t.get('trait')
+    trait = [{'e': PHASE(x['unlockCondition']['phase']), 'lv': x['unlockCondition']['level'],
+              'text': fill(x.get('overrideDescripton') or x.get('additionalDescription') or t.get('description') or '', x.get('blackboard'))} for x in (tr['candidates'] if tr else [])]
+    tal = []
+    for tt in t.get('talents') or []:
+        cands = [{'e': PHASE(x['unlockCondition']['phase']), 'lv': x['unlockCondition']['level'], 'name': x.get('name'), 'text': fill(x.get('description'), x.get('blackboard'))}
+                 for x in tt['candidates'] or [] if not x.get('isHideTalent') and x.get('description')]
+        if cands: tal.append(cands)
+    sks = []; seen = set()
+    for s_ in t.get('skills') or []:
+        sid = s_.get('skillId')
+        if not sid or sid in seen or sid not in SK or sid == 'skcom_withdraw': continue
+        seen.add(sid); st = SK[sid]
+        lv = []
+        for L in st['levels']:
+            sp = L.get('spData') or {}
+            lv.append({'desc': fill(L.get('description'), L.get('blackboard')), 'range': L.get('rangeId'), 'type': L.get('skillType'),
+                       'spType': (str(sp['spType']) if sp.get('spType') is not None else None), 'cost': sp.get('spCost'), 'init': sp.get('initSp'), 'dur': L.get('duration'), 'name': L.get('name')})
+        if any(x['name'] == st['levels'][0]['name'] and x['levels'][-1]['desc'] == lv[-1]['desc'] for x in sks): continue   # 同名同效果的不重复列
+        sks.append({'id': sid, 'name': st['levels'][0]['name'], 'icon': st.get('iconId') or sid, 'levels': lv})
+    return {'id': tid, 'name': t['name'], 'en': t.get('appellation'), 'desc': fill(t.get('description'), None), 'pos': POS.get(t.get('position'), ''),
+            'kind': '装置' if tid.startswith('trap_') else '召唤物', 'trait': trait, 'talents': tal, 'skills': sks, 'phases': phases}
+
 used_items = set(); used_ranges = set()
 def costs(lst):
     out = []
@@ -265,13 +307,23 @@ for cid in ids:
             lines.append({'title': w['voiceTitle'], 'text': w['voiceText'], 'place': w.get('placeType'), 'idx': w['voiceIndex'], 'unlock': voice_unlock(w), 'asset': w.get('voiceAsset'), 'tr': tr})
     lines.sort(key=lambda x: x['idx'])
     d['voice'] = {'cv': {k: v for k, v in cv.items() if k != 'LINKAGE'}, 'wk': wk, 'lines': lines}
-    # 召唤物 / 衍生单位
-    toks = []
-    for tid in (c.get('displayTokenDict') or {}):
-        t = C.get(tid)
-        if t:
-            toks.append({'id': tid, 'name': t['name'], 'desc': fill(t.get('description'), None), 'phases': [{'range': p.get('rangeId'), 'max': {k: p['attributesKeyFrames'][-1]['data'][k] for k in keep}} for p in t['phases']]})
-            for p in t['phases']: used_ranges.add(p.get('rangeId'))
+    # 召唤物 / 衍生单位：展示表 + 技能覆盖的召唤物 + 技能数值里引用的召唤物 / 装置
+    tids = [x for x in (c.get('displayTokenDict') or {}) if x in C]
+    def add_tid(x):
+        if x and isinstance(x, str) and x in C and x not in tids and (x.startswith('token_') or x.startswith('trap_')): tids.append(x)
+    for s_ in c.get('skills') or []:
+        add_tid(s_.get('overrideTokenKey'))
+        sid_ = s_.get('skillId')
+        if sid_ in SK:
+            for L_ in SK[sid_]['levels'][-1:]:
+                for b_ in L_.get('blackboard') or []: add_tid(b_.get('valueStr'))
+    for t_ in c.get('talents') or []:
+        for x_ in t_['candidates'] or []: add_tid(x_.get('tokenKey'))
+    toks = [token_info(tid) for tid in tids]
+    for t_ in toks:
+        for p_ in t_['phases']: used_ranges.add(p_.get('range'))
+        for s_ in t_['skills']:
+            for L_ in s_['levels']: used_ranges.add(L_.get('range'))
     d['tokens'] = toks
     index[-1]['trait'] = d['trait'][-1]['text']
     json.dump(d, open(os.path.join(OUT, f'op_{cid}.json'), 'w', encoding='utf8'), ensure_ascii=False, separators=(',', ':'))
