@@ -92,7 +92,7 @@ for aid in ids:
     zones = []
     # 复刻活动不单独展示，但原版活动的关卡区域在表里常被改挂到复刻的 id 下：把同名复刻的区域一并算给原版
     def base_name(n): return n.replace('·复刻', '').replace(' 复刻', '').replace('复刻', '').strip()
-    owners = {aid} | {v['id'] for v in info.values() if is_ss(v) and v['id'] != aid and base_name(v['name']) == b['name'] and v['name'] != b['name']}
+    owners = {aid} | {v['id'] for v in info.values() if is_ss(v) and v['id'] != aid and base_name(v['name']) == b['name']}
     for zid, act in A['zoneToActivity'].items():
         if act not in owners: continue
         z = Z['zones'].get(zid, {})
@@ -101,7 +101,6 @@ for aid in ids:
             if s.get('zoneId') != zid: continue
             drops = []
             for r in (s.get('stageDropInfo') or {}).get('displayDetailRewards') or []:
-                if r['type'] == 'DIAMOND': continue
                 it = I.get(r['id'], {})
                 drops.append({'id': r['id'], 'name': it.get('name', r['id']), 'icon': it.get('iconId'), 'type': r['type'],
                               'occ': '三星获得' if r.get('dropType') in ('COMPLETE', 'FIRST') else OCC.get(r.get('occPercent'), ''), 'first': False})
@@ -110,6 +109,12 @@ for aid in ids:
                            'desc': clean(s.get('description')), 'drops': drops, 'exp': s.get('expGain'), 'favor': s.get('passFavor'),
                            'story': s['apCost'] == 0 and not drops, 'unlock': unlock, 'practice': s.get('canPractice'),
                            'diff': s.get('difficulty'), 'idx': s.get('stageId')})
+        # 突袭（id 带 #f#，难度 FOUR_STAR）并进同编号的普通关，不单独成行
+        raids = {s['id'].split('#')[0]: s for s in stages if '#f#' in s['id']}
+        stages = [s for s in stages if '#f#' not in s['id']]
+        for s in stages:
+            r = raids.get(s['id'])
+            if r: s['raid'] = {'ap': r['ap'], 'drops': r['drops'], 'exp': r['exp'], 'favor': r['favor']}
         order = {s['id']: i for i, s in enumerate(stages)}
         # 按解锁链排：每关接在它的前置之后
         chain, left = [], list(stages)
