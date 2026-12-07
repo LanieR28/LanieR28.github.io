@@ -12,6 +12,10 @@ HB, DB = maybe('enemy_handbook_table'), maybe('enemy_database')
 MED = load('medal_table')['medalList'] if os.path.exists(os.path.join(SRC, 'medal_table.json')) else []
 info = A['basicInfo']
 ids = sys.argv[3:]
+if ids == ['all']:
+    # 全部 SideStory（不含复刻），按开始时间排
+    ids = [v['id'] for v in sorted((v for v in info.values() if v.get('displayType') == 'SIDESTORY' and '复刻' not in v['name'] and 'sre' not in v['id']
+                                                 and not re.search(r'autochess|sandbox|d1$', v['id'])), key=lambda v: v['startTime'])]
 if not ids:
     side = [v for v in info.values() if v.get('displayType') == 'SIDESTORY' and v.get('hasStage')]
     ids = [max(side, key=lambda v: v['startTime'])['id']]
@@ -52,13 +56,24 @@ def clean(t):
     t = (t or '').replace('\\n', '\n')
     return re.sub(r'<[^>]*>', '', t).strip()
 
+# 关卡文件先并发取下来（SideStory 全量有 700 多个，逐个取太慢）
+def _prefetch():
+    from concurrent.futures import ThreadPoolExecutor
+    zs = {z for z, a in A['zoneToActivity'].items() if a in {v['id'] for v in info.values() if v.get('displayType') == 'SIDESTORY'}}
+    lids = sorted({s['levelId'] for s in S['stages'].values() if s.get('zoneId') in zs and s.get('levelId')})
+    with ThreadPoolExecutor(16) as ex: list(ex.map(level_enemies, lids))
+if HB and DB and len(ids) > 3: _prefetch()
+
 out = {}
 for aid in ids:
     b = info[aid]
     tokens = {k: v for k, v in (A['activityItems'].get(aid) or {}).items()} if isinstance(A['activityItems'].get(aid), dict) else {}
     zones = []
+    # 复刻活动不单独展示，但原版活动的关卡区域在表里常被改挂到复刻的 id 下：把同名复刻的区域一并算给原版
+    def base_name(n): return n.replace('·复刻', '').replace(' 复刻', '').replace('复刻', '').strip()
+    owners = {aid} | {v['id'] for v in info.values() if v.get('displayType') == 'SIDESTORY' and v['id'] != aid and base_name(v['name']) == b['name'] and v['name'] != b['name']}
     for zid, act in A['zoneToActivity'].items():
-        if act != aid: continue
+        if act not in owners: continue
         z = Z['zones'].get(zid, {})
         stages = []
         for sid, s in S['stages'].items():
@@ -70,7 +85,7 @@ for aid in ids:
                 drops.append({'id': r['id'], 'name': it.get('name', r['id']), 'icon': it.get('iconId'), 'type': r['type'],
                               'occ': '三星获得' if r.get('dropType') in ('COMPLETE', 'FIRST') else OCC.get(r.get('occPercent'), ''), 'first': False})
             unlock = [u['stageId'] for u in (s.get('unlockCondition') or [])]
-            stages.append({'id': sid, 'code': s['code'], 'name': s['name'], 'ap': s['apCost'], 'danger': s.get('dangerLevel'),
+            stages.append({'id': sid, 'code': s.get('code') or '', 'name': s.get('name') or '', 'ap': s['apCost'], 'danger': s.get('dangerLevel'),
                            'desc': clean(s.get('description')), 'drops': drops, 'exp': s.get('expGain'), 'favor': s.get('passFavor'),
                            'story': s['apCost'] == 0 and not drops, 'unlock': unlock, 'practice': s.get('canPractice'),
                            'diff': s.get('difficulty'), 'idx': s.get('stageId')})
@@ -106,14 +121,16 @@ for aid in ids:
                 lid = S['stages'][st['id']].get('levelId')
                 for eid in (level_enemies(lid) if lid else []):
                     if eid not in enemies:
-                        info = enemy_info(eid)
-                        if info: enemies[eid] = info
+                        ei = enemy_info(eid)
+                        if ei: enemies[eid] = ei
                     # 强化版（_2）常只出现在突袭关里，一并带上
                     for alt in (eid + '_2', eid.rsplit('_2', 1)[0] if eid.endswith('_2') else None):
                         if alt and alt not in enemies:
-                            info = enemy_info(alt)
-                            if info: enemies[alt] = info
-    out[aid] = {'enemies': sorted(enemies.values(), key=lambda e: e['index']), 'medals': medals, 'id': aid, 'name': b['name'], 'type': {'SIDESTORY': 'SideStory', 'BRANCHLINE': '故事集', 'MINISTORY': '故事集'}.get(b.get('displayType'), b.get('displayType')),
+                            ei = enemy_info(alt)
+                            if ei: enemies[alt] = ei
+    reruns = sorted(({'id': v['id'], 'name': v['name'], 'start': v['startTime'], 'end': v['endTime'], 'rewardEnd': v.get('rewardEndTime')}
+                     for v in info.values() if v['id'] in owners and v['id'] != aid), key=lambda r: r['start'])
+    out[aid] = {'reruns': reruns, 'enemies': sorted(enemies.values(), key=lambda e: e['index']), 'medals': medals, 'id': aid, 'name': b['name'], 'type': {'SIDESTORY': 'SideStory', 'BRANCHLINE': '故事集', 'MINISTORY': '故事集'}.get(b.get('displayType'), b.get('displayType')),
                 'start': b['startTime'], 'end': b['endTime'], 'rewardEnd': b.get('rewardEndTime'), 'zones': zones, 'tokens': toks}
 os.makedirs(OUT, exist_ok=True)
 json.dump(out, open(os.path.join(OUT, 'events.json'), 'w', encoding='utf8'), ensure_ascii=False, separators=(',', ':'))

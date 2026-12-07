@@ -11,7 +11,7 @@ curl -sfL --retry 3 -o "$W/enemy_database.json" "https://raw.githubusercontent.c
 Y=https://raw.githubusercontent.com/Kengxxiao/ArknightsGameData_YoStar/main
 for p in ja_JP:charword_ja_JP ko_KR:charword_ko_KR en_US:charword_en_US; do curl -sfL --retry 3 -o "$W/${p#*:}.json" "$Y/${p%%:*}/gamedata/excel/charword_table.json"; done
 python3 -I "$HERE/build_codex.py" "$W" "$O"
-python3 -I "$HERE/build_events.py" "$W" "$O"
+python3 -I "$HERE/build_events.py" "$W" "$O" all
 [ -f "$HERE/../ArknightsPlanner/Data/codex/codex_factions.json" ] && cp -n "$HERE/../ArknightsPlanner/Data/codex/codex_factions.json" "$O/" || true
 [ -f "$HERE/codex_factions.json" ] && cp -n "$HERE/codex_factions.json" "$O/" || true
 python3 -I "$HERE/make_manifest.py" "$O"
