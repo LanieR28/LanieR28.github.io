@@ -6,6 +6,7 @@ import json, os, re, sys
 SRC, OUT = sys.argv[1], sys.argv[2]
 def load(n): return json.load(open(os.path.join(SRC, n + '.json'), encoding='utf8'))
 A, S, Z, I = load('activity_table'), load('stage_table'), load('zone_table'), load('item_table')['items']
+MED = load('medal_table')['medalList'] if os.path.exists(os.path.join(SRC, 'medal_table.json')) else []
 info = A['basicInfo']
 ids = sys.argv[3:]
 if not ids:
@@ -33,7 +34,7 @@ for aid in ids:
                 if r['type'] == 'DIAMOND': continue
                 it = I.get(r['id'], {})
                 drops.append({'id': r['id'], 'name': it.get('name', r['id']), 'icon': it.get('iconId'), 'type': r['type'],
-                              'occ': OCC.get(r.get('occPercent'), ''), 'first': r.get('dropType') == 'FIRST'})
+                              'occ': '三星获得' if r.get('dropType') in ('COMPLETE', 'FIRST') else OCC.get(r.get('occPercent'), ''), 'first': False})
             unlock = [u['stageId'] for u in (s.get('unlockCondition') or [])]
             stages.append({'id': sid, 'code': s['code'], 'name': s['name'], 'ap': s['apCost'], 'danger': s.get('dangerLevel'),
                            'desc': clean(s.get('description')), 'drops': drops, 'exp': s.get('expGain'), 'favor': s.get('passFavor'),
@@ -53,7 +54,10 @@ for aid in ids:
         zones.append({'id': zid, 'idx': z.get('zoneIndex', 0), 'name': z.get('zoneNameSecond') or z.get('zoneNameFirst') or '', 'stages': chain})
     zones.sort(key=lambda z: z['idx'])
     toks = [{'id': k, 'name': I[k]['name']} for k in I if k.startswith(aid + '_token')]
-    out[aid] = {'id': aid, 'name': b['name'], 'type': {'SIDESTORY': 'SideStory', 'BRANCHLINE': '故事集', 'MINISTORY': '故事集'}.get(b.get('displayType'), b.get('displayType')),
+    key = aid.replace('act', '').replace('side', '')
+    medals = [{'id': m['medalId'], 'name': m['medalName'], 'tier': m['rarity'], 'get': re.sub(r'[\[\]]', '', m.get('getMethod') or ''), 'desc': (m.get('description') or '').strip()}
+              for m in MED if ('_%sside_' % key) in m['medalId'] and 'D' not in str(m['rarity']) and not m.get('isHidden') and m.get('description')]
+    out[aid] = {'medals': medals, 'id': aid, 'name': b['name'], 'type': {'SIDESTORY': 'SideStory', 'BRANCHLINE': '故事集', 'MINISTORY': '故事集'}.get(b.get('displayType'), b.get('displayType')),
                 'start': b['startTime'], 'end': b['endTime'], 'rewardEnd': b.get('rewardEndTime'), 'zones': zones, 'tokens': toks}
 os.makedirs(OUT, exist_ok=True)
 json.dump(out, open(os.path.join(OUT, 'events.json'), 'w', encoding='utf8'), ensure_ascii=False, separators=(',', ':'))
